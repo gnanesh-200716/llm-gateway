@@ -9,5 +9,6 @@ public record ChatResponse(
     String modelUsed,
     int tokensUsed,
     BigDecimal costUsd,
-    long latencyMs
+    long latencyMs,
+    Double cacheSimilarity
 ) {}
