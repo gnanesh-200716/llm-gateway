@@ -9,14 +9,18 @@ import com.gateway.llmgatewayapi.repository.RequestLogRepository;
 import com.gateway.llmgatewayapi.repository.TenantRepository;
 import com.gateway.llmgatewayapi.service.ApiKeyService;
 import com.gateway.llmgatewayapi.service.CostCalculatorService;
+import com.gateway.llmgatewayapi.service.EmbeddingService;
 import com.gateway.llmgatewayapi.service.LlmRouterService;
 import com.gateway.llmgatewayapi.service.RateLimiterService;
+import com.gateway.llmgatewayapi.service.SemanticCacheService;
+import com.gateway.llmgatewayapi.service.SemanticCacheService.CacheHit;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,6 +35,8 @@ public class ChatGatewayController {
     private final LlmRouterService llmRouterService;
     private final RateLimiterService rateLimiterService;
     private final CostCalculatorService costCalculatorService;
+    private final EmbeddingService embeddingService;
+    private final SemanticCacheService semanticCacheService;
 
     public ChatGatewayController(
             TenantRepository tenantRepository,
@@ -38,13 +44,17 @@ public class ChatGatewayController {
             ApiKeyService apiKeyService,
             LlmRouterService llmRouterService,
             RateLimiterService rateLimiterService,
-            CostCalculatorService costCalculatorService) {
+            CostCalculatorService costCalculatorService,
+            EmbeddingService embeddingService,
+            SemanticCacheService semanticCacheService) {
         this.tenantRepository = tenantRepository;
         this.requestLogRepository = requestLogRepository;
         this.apiKeyService = apiKeyService;
         this.llmRouterService = llmRouterService;
         this.rateLimiterService = rateLimiterService;
         this.costCalculatorService = costCalculatorService;
+        this.embeddingService = embeddingService;
+        this.semanticCacheService = semanticCacheService;
     }
 
     @PostMapping("/chat")
@@ -92,7 +102,35 @@ public class ChatGatewayController {
                 ));
         }
 
-        // Gate 3: Call LLM provider with automatic failover & bill exact token cost
+        // Gate 3: Semantic cache lookup (pgvector HNSW cosine similarity)
+        Optional<String> embeddingOpt = embeddingService.embedAsPgVector(request.prompt());
+
+        if (embeddingOpt.isPresent()) {
+            Optional<CacheHit> hitOpt = semanticCacheService.findSimilar(tenant.getId(), embeddingOpt.get());
+            if (hitOpt.isPresent()) {
+                CacheHit hit = hitOpt.get();
+                long latencyMs = System.currentTimeMillis() - startTime;
+                BigDecimal zeroCost = BigDecimal.ZERO.setScale(6, RoundingMode.HALF_UP);
+                double roundedSimilarity = BigDecimal.valueOf(hit.similarity())
+                    .setScale(4, RoundingMode.HALF_UP)
+                    .doubleValue();
+
+                saveLog(tenant.getId(), "HIT", "cache", (int) latencyMs, 0, zeroCost);
+
+                return ResponseEntity.ok(new ChatResponse(
+                    hit.responseText(),
+                    "HIT",
+                    "cache",
+                    hit.modelUsed(),
+                    0,
+                    zeroCost,
+                    latencyMs,
+                    roundedSimilarity
+                ));
+            }
+        }
+
+        // Gate 4: Live LLM call with failover, atomic billing & cache population
         LlmResult result = llmRouterService.generateWithFailover(request.prompt());
         long latencyMs = System.currentTimeMillis() - startTime;
         String status = result.failoverTriggered() ? "FAILOVER" : "MISS";
@@ -106,19 +144,28 @@ public class ChatGatewayController {
             tenantRepository.incrementSpend(tenant.getId(), costUsd);
         }
 
+        if (embeddingOpt.isPresent() && result.responseText() != null && !result.responseText().isBlank()) {
+            semanticCacheService.store(
+                tenant.getId(),
+                request.prompt(),
+                result.responseText(),
+                embeddingOpt.get(),
+                result.modelUsed()
+            );
+        }
+
         saveLog(tenant.getId(), status, result.providerUsed(), (int) latencyMs, result.tokensUsed(), costUsd);
 
-        ChatResponse response = new ChatResponse(
+        return ResponseEntity.ok(new ChatResponse(
             result.responseText(),
             status,
             result.providerUsed(),
             result.modelUsed(),
             result.tokensUsed(),
             costUsd,
-            latencyMs
-        );
-
-        return ResponseEntity.ok(response);
+            latencyMs,
+            null
+        ));
     }
 
     private void saveLog(

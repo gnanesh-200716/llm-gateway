@@ -23,9 +23,12 @@ spring:
       port: ${REDIS_PORT:6379}
 
 llm:
+  cache:
+    similarity-threshold: 0.88
   gemini:
     api-key: ${GEMINI_API_KEY:}
     model: gemini-3.5-flash-lite
+    embedding-model: gemini-embedding-001
   groq:
     api-key: ${GROQ_API_KEY:}
     model: openai/gpt-oss-120b
