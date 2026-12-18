@@ -22,10 +22,10 @@ public class Tenant {
     @Column(name = "rpm_limit", nullable = false)
     private Integer rpmLimit = 20;
 
-    @Column(name = "monthly_budget_usd", nullable = false, precision = 10, scale = 4)
+    @Column(name = "monthly_budget_usd", nullable = false, precision = 12, scale = 6)
     private BigDecimal monthlyBudgetUsd = new BigDecimal("5.0000");
 
-    @Column(name = "current_spend_usd", nullable = false, precision = 10, scale = 4)
+    @Column(name = "current_spend_usd", nullable = false, precision = 12, scale = 6)
     private BigDecimal currentSpendUsd = BigDecimal.ZERO;
 
     @Column(name = "created_at", updatable = false)
